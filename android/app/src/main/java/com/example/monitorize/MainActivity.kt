@@ -23,7 +23,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +34,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.monitorize.InputEventSender
 
@@ -100,7 +98,7 @@ class MainActivity : ComponentActivity() {
                             val windowInsetsController = WindowCompat.getInsetsController(window, window.decorView)
                             windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
                             windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                            
+
                             ReceiveScreen(
                                 width = width,
                                 height = height,
@@ -484,27 +482,60 @@ class MainActivity : ComponentActivity() {
             showHint = false
         }
 
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        // BoxWithConstraints позволяет узнать реальный размер области вывода.
+        // Видео вписывается в неё с сохранением исходного соотношения сторон.
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            // Соотношение сторон исходного видеопотока (например, 1920 / 1080).
+            val streamAspect = width.toFloat() / height.toFloat()
+
+            // Соотношение сторон доступной области экрана телефона.
+            val screenAspect = maxWidth.value / maxHeight.value
+
+            // Выбираем размер SurfaceView так, чтобы видео целиком помещалось
+            // в экран. Неиспользуемая область остаётся чёрной.
+            val surfaceWidth = if (screenAspect > streamAspect) {
+                maxHeight * streamAspect
+            } else {
+                maxWidth
+            }
+
+            val surfaceHeight = if (screenAspect > streamAspect) {
+                maxHeight
+            } else {
+                maxWidth / streamAspect
+            }
+
             StreamSurface(
                 modifier = Modifier
-                    .fillMaxSize(),
+                    .size(surfaceWidth, surfaceHeight)
+                    .align(Alignment.Center),
                 onSurfaceReady = { sv ->
                     sv.holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
+                            // Буфер декодера сохраняет исходное разрешение потока.
+                            // Размер самого SurfaceView задаётся отдельно через Modifier.size().
                             holder.setFixedSize(width, height)
                             startStream(holder.surface, width, height, fps)
                         }
+
                         override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
-                        override fun surfaceDestroyed(h: SurfaceHolder) { stopStream() }
+
+                        override fun surfaceDestroyed(h: SurfaceHolder) {
+                            stopStream()
+                        }
                     })
                 }
             )
 
-            // Touch and pen input overlay — transparent, covers the full screen
+            // Прозрачный слой для передачи касаний и событий пера.
+            // Он оставлен на весь экран, чтобы не менять существующую логику ввода.
             AndroidView(
                 factory = { ctx ->
                     android.view.View(ctx).apply {
-                        // Ensure the view is fully measurable and active
                         layoutParams = android.view.ViewGroup.LayoutParams(
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -513,15 +544,17 @@ class MainActivity : ComponentActivity() {
                         isClickable = true
                         isFocusable = false
 
-                        // Touch events (fingers and pen-on-screen)
                         setOnTouchListener { _, event ->
                             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-                                android.util.Log.d("ReceiveScreen", "AndroidView setOnTouchListener ACTION_DOWN. inputSender_isNull=${inputSender == null}")
+                                android.util.Log.d(
+                                    "ReceiveScreen",
+                                    "AndroidView setOnTouchListener ACTION_DOWN. inputSender_isNull=${inputSender == null}"
+                                )
                             }
                             inputSender?.send(event)
-                            true  // consume the event
+                            true
                         }
-                        // Hover events (pen floating above screen without touching)
+
                         setOnHoverListener { _, event ->
                             inputSender?.send(event)
                             true
@@ -530,10 +563,10 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(2f)  // above the SurfaceView
+                    .zIndex(2f)
             )
 
-            // Status overlay
+            // Статус потока поверх видео.
             if (status.isNotEmpty()) {
                 Text(
                     text = status,
@@ -553,7 +586,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // First-time hint
+            // Подсказка при первом запуске.
             AnimatedVisibility(
                 visible = showHint,
                 exit = fadeOut(),
@@ -582,6 +615,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Запускает приём TCP-потока и декодирование H.264 на Android.
     private fun startStream(surface: Surface, width: Int, height: Int, fps: Int) {
         val d = H264Decoder(surface)
         decoder = d
@@ -589,6 +623,7 @@ class MainActivity : ComponentActivity() {
             it.onStatusChange = { msg -> runOnUiThread { status.value = msg } }
             it.start()
         }
+
         val displayMetrics = resources.displayMetrics
         inputSender = InputEventSender(
             screenW = displayMetrics.widthPixels.toFloat(),
@@ -596,6 +631,7 @@ class MainActivity : ComponentActivity() {
         ).also { it.start() }
     }
 
+    // Останавливает приёмник, декодер и канал передачи событий ввода.
     private fun stopStream() {
         receiver?.stop()
         receiver = null
